@@ -1,73 +1,62 @@
-"""CLI entry point.
 
-Usage:
-    python main.py "https://www.youtube.com/watch?v=..." \
-        --num-clips 3 --aspect-ratio 9:16
-"""
-import argparse
-import json
-import sys
+name: YouTube Connection Check
 
-# Windows uses 'charmap' by default, which can't encode Unicode characters
-# like →. Reconfigure stdout/stderr to UTF-8 so output works on all platforms.
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+on:
+  workflow_dispatch:
 
-from shorts_generator import generate_shorts
+jobs:
+  check-youtube:
+    runs-on: ubuntu-latest
 
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="AI YouTube Shorts Generator")
-    parser.add_argument("url", help="YouTube URL, file:// URL, or local file path")
-    parser.add_argument(
-        "--mode",
-        choices=["api", "local"],
-        default="api",
-        help="api (default, MuAPI) or local (remote URL, file://, or local path + faster-whisper + LLM provider + ffmpeg).",
-    )
-    parser.add_argument("--num-clips", type=int, default=3, help="How many shorts to render (default: 3)")
-    parser.add_argument("--aspect-ratio", default="9:16", help="Output aspect ratio (default: 9:16)")
-    parser.add_argument("--format", default="720", help="Source download resolution: 360 / 480 / 720 / 1080 (default: 720)")
-    parser.add_argument("--language", default=None, help="Force Whisper language code, e.g. 'en' (default: auto-detect)")
-    parser.add_argument("--output-json", default=None, help="Write the full result JSON to this path")
-    args = parser.parse_args()
+      - name: Install dependencies
+        run: pip install google-api-python-client google-auth
 
-    try:
-        result = generate_shorts(
-            youtube_url=args.url,
-            num_clips=args.num_clips,
-            aspect_ratio=args.aspect_ratio,
-            download_format=args.format,
-            language=args.language,
-            mode=args.mode,
-        )
-    except Exception as e:
-        print(f"\nFAILED: {e}", file=sys.stderr)
-        return 1
+      - name: Check YouTube channel
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from google.oauth2.credentials import Credentials
+          from google.auth.transport.requests import Request
+          from googleapiclient.discovery import build
 
-    print("\n" + "=" * 72)
-    print(f"Mode:          {result.get('mode', args.mode)}")
-    print(f"Source video:  {result['source_video_url']}")
-    print(f"Highlights:    {len(result['highlights'])} candidates → kept top {len(result['shorts'])}")
-    print("=" * 72)
-    for i, s in enumerate(result["shorts"], 1):
-        print(f"\n#{i}  score={s.get('score')}  {s.get('start_time'):.1f}s → {s.get('end_time'):.1f}s")
-        print(f"     title:  {s.get('title')}")
-        print(f"     hook:   {s.get('hook_sentence')}")
-        if s.get("clip_url"):
-            print(f"     clip:   {s['clip_url']}")
-        else:
-            print(f"     clip:   FAILED ({s.get('error')})")
+          credentials = Credentials(
+              None,
+              refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"],
+              token_uri="https://oauth2.googleapis.com/token",
+              client_id=os.environ["YOUTUBE_CLIENT_ID"],
+              client_secret=os.environ["YOUTUBE_CLIENT_SECRET"],
+              scopes=["https://www.googleapis.com/auth/youtube.readonly"]
+          )
 
-    if args.output_json:
-        with open(args.output_json, "w") as f:
-            json.dump(result, f, indent=2)
-        print(f"\nFull JSON written to {args.output_json}")
+          credentials.refresh(Request())
 
-    return 0
+          youtube = build(
+              "youtube", "v3",
+              credentials=credentials,
+              cache_discovery=False
+          )
 
+          result = youtube.channels().list(
+              part="snippet",
+              mine=True
+          ).execute()
 
-if __name__ == "__main__":
-    sys.exit(main())
+          channels = result.get("items", [])
+
+          if not channels:
+              raise Exception("YouTube kanalı bulunamadı!")
+
+          print("BAGLANTI BASARILI")
+          print("Kanal:", channels[0]["snippet"]["title"])
+          print("Kanal ID:", channels[0]["id"])
+          PY
